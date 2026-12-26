@@ -1,6 +1,7 @@
 """AI Provider Adapter supporting Google Gemini, Groq, and deterministic Mock mode."""
 
 import logging
+import re
 from abc import ABC, abstractmethod
 from typing import Optional
 
@@ -9,6 +10,16 @@ import httpx
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _sanitize_provider_error(text: object) -> str:
+    """Redact API keys, Bearer tokens, and query credentials from error strings."""
+    msg = str(text)
+    msg = re.sub(r"([?&]key=)[^&\s'\"]+", r"\1<redacted>", msg)
+    msg = re.sub(r"(Bearer\s+)[A-Za-z0-9._\-]+", r"\1<redacted>", msg, flags=re.IGNORECASE)
+    msg = re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "<redacted>", msg)
+    msg = re.sub(r"gsk_[0-9A-Za-z]{10,}", "<redacted>", msg)
+    return msg
 
 
 class AIProviderError(Exception):
@@ -66,11 +77,21 @@ class GeminiProvider(BaseAIProvider):
         if system_prompt:
             body["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(url, json=body)
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.post(url, json=body)
+        except httpx.TimeoutException as exc:
+            raise AIProviderError(
+                f"Gemini request timed out: {_sanitize_provider_error(exc)}"
+            ) from exc
+        except httpx.RequestError as exc:
+            raise AIProviderError(
+                f"Gemini transport error: {_sanitize_provider_error(exc)}"
+            ) from exc
+
         if resp.status_code >= 400:
             raise AIProviderError(
-                f"Gemini API error ({resp.status_code}): {resp.text[:200]}",
+                f"Gemini API error ({resp.status_code}): {_sanitize_provider_error(resp.text[:200])}",
                 status_code=resp.status_code,
             )
         data = resp.json()
@@ -117,11 +138,21 @@ class GroqProvider(BaseAIProvider):
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(url, json=body, headers=headers)
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.post(url, json=body, headers=headers)
+        except httpx.TimeoutException as exc:
+            raise AIProviderError(
+                f"Groq request timed out: {_sanitize_provider_error(exc)}"
+            ) from exc
+        except httpx.RequestError as exc:
+            raise AIProviderError(
+                f"Groq transport error: {_sanitize_provider_error(exc)}"
+            ) from exc
+
         if resp.status_code >= 400:
             raise AIProviderError(
-                f"Groq API error ({resp.status_code}): {resp.text[:200]}",
+                f"Groq API error ({resp.status_code}): {_sanitize_provider_error(resp.text[:200])}",
                 status_code=resp.status_code,
             )
         data = resp.json()
