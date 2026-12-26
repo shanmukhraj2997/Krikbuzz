@@ -2,6 +2,8 @@
 
 A competition-ready full-stack real-time cricket platform built with **Next.js (App Router + TypeScript + Tailwind CSS)**, **FastAPI (Python)**, **SQLAlchemy 2.x + Alembic**, **PostgreSQL**, **Redis Pub/Sub**, **native WebSockets**, and a configurable **Gemini / Groq AI adapter**.
 
+> 📐 **Documentation:** [System Architecture](ARCHITECTURE.md) · [Detailed Architecture Notes](docs/ARCHITECTURE.md) · [API Reference](docs/API.md) · [Database Schema](docs/DATABASE.md)
+
 > **Design Direction:** *Premium Cricket Experience* — crisp white canvas (`#F7FAF7`), elevated `#FFFFFF` cards, deep forest & primary emerald scoreboard (`#164B35` / `#087A50`), light mint highlights (`#E8F5ED`), restrained champagne gold prestige accents (`#C7A45B` / `#F5EBD3`), `tabular-nums` scoreboard typography, responsive desktop + mobile layouts, live Recharts Manhattan chart, and a lightweight 3D cricket ball visual with optional Spline embed (`NEXT_PUBLIC_SPLINE_SCENE_URL`).
 
 ---
