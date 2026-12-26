@@ -13,9 +13,10 @@ logger = logging.getLogger(__name__)
 
 
 def _sanitize_provider_error(text: object) -> str:
-    """Redact API keys, Bearer tokens, and query credentials from error strings."""
+    """Redact API keys, Bearer tokens, and query/header credentials from error strings."""
     msg = str(text)
     msg = re.sub(r"([?&]key=)[^&\s'\"]+", r"\1<redacted>", msg)
+    msg = re.sub(r"(x-goog-api-key['\"]?\s*[:=]\s*['\"]?)[^\s,'\"\}]+", r"\1<redacted>", msg, flags=re.IGNORECASE)
     msg = re.sub(r"(Bearer\s+)[A-Za-z0-9._\-]+", r"\1<redacted>", msg, flags=re.IGNORECASE)
     msg = re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "<redacted>", msg)
     msg = re.sub(r"gsk_[0-9A-Za-z]{10,}", "<redacted>", msg)
@@ -65,8 +66,12 @@ class GeminiProvider(BaseAIProvider):
             raise AIProviderError("GEMINI_API_KEY is not configured.")
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent?key={self.api_key}"
+            f"{self.model}:generateContent"
         )
+        headers = {
+            "x-goog-api-key": self.api_key,
+            "Content-Type": "application/json",
+        }
         body: dict = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
@@ -79,7 +84,7 @@ class GeminiProvider(BaseAIProvider):
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(url, json=body)
+                resp = await client.post(url, json=body, headers=headers)
         except httpx.TimeoutException as exc:
             raise AIProviderError(
                 f"Gemini request timed out: {_sanitize_provider_error(exc)}"

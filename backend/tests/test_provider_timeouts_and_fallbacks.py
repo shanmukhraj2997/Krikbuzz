@@ -103,3 +103,73 @@ async def test_commentary_and_moderation_survive_provider_timeout(client, db_ses
     assert banter.source == "local_fallback"
     assert abuse.allowed is False
     assert abuse.source == "local_fallback"
+
+
+@pytest.mark.asyncio
+async def test_gemini_uses_header_not_url_query_and_never_logs_key(caplog):
+    import logging
+
+    secret = "AIzaSyHeaderOnlyTestKey9876543210"
+    provider = GeminiProvider(api_key=secret, model="gemini-3.5-flash-lite", timeout=5.0)
+    captured = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["headers"] = dict(request.headers)
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Krikbuzz AI ready"}]}}]},
+            request=request,
+        )
+
+    transport = httpx.MockTransport(_handler)
+    original_async_client = httpx.AsyncClient
+
+    def _mock_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return original_async_client(*args, **kwargs)
+
+    with caplog.at_level(logging.INFO):
+        with patch("app.ai.provider.httpx.AsyncClient", side_effect=_mock_client):
+            reply = await provider.generate("Reply with exactly: Krikbuzz AI ready")
+
+    assert reply == "Krikbuzz AI ready"
+    assert "?key=" not in captured["url"]
+    assert secret not in captured["url"]
+    assert captured["headers"].get("x-goog-api-key") == secret
+    assert captured["headers"].get("content-type") == "application/json"
+
+    all_logs = "\n".join(r.getMessage() for r in caplog.records)
+    assert secret not in all_logs
+    assert "?key=" not in all_logs
+
+
+@pytest.mark.asyncio
+async def test_gemini_error_logs_never_expose_api_key(caplog):
+    import logging
+
+    secret = "AIzaSyErrorLogSecret9876543210"
+    provider = GeminiProvider(api_key=secret, model="gemini-3.5-flash-lite", timeout=5.0)
+
+    def _error_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            text=f"API key {secret} invalid",
+            request=request,
+        )
+
+    transport = httpx.MockTransport(_error_handler)
+    original_async_client = httpx.AsyncClient
+
+    def _mock_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return original_async_client(*args, **kwargs)
+
+    with caplog.at_level(logging.DEBUG):
+        with patch("app.ai.provider.httpx.AsyncClient", side_effect=_mock_client):
+            with pytest.raises(AIProviderError) as exc_info:
+                await provider.generate("hello")
+
+    assert secret not in str(exc_info.value)
+    all_logs = "\n".join(r.getMessage() for r in caplog.records)
+    assert secret not in all_logs
