@@ -161,7 +161,7 @@ def get_ai_provider() -> BaseAIProvider:
     if provider == "groq":
         return GroqProvider(
             api_key=settings.GROQ_API_KEY,
-            model=settings.GROQ_MODEL or "llama-3.1-8b-instant",
+            model=settings.GROQ_MODEL or "openai/gpt-oss-20b",
             timeout=settings.AI_TIMEOUT_SECONDS,
         )
     return MockAIProvider()
@@ -182,7 +182,7 @@ def get_fallback_ai_provider() -> Optional[BaseAIProvider]:
     if primary == "gemini" and settings.GROQ_API_KEY.strip():
         return GroqProvider(
             api_key=settings.GROQ_API_KEY,
-            model=settings.GROQ_MODEL or "llama-3.1-8b-instant",
+            model=settings.GROQ_MODEL or "openai/gpt-oss-20b",
             timeout=settings.AI_TIMEOUT_SECONDS,
         )
     return None

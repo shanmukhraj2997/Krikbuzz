@@ -59,7 +59,7 @@ async def moderate_chat_message(text: str) -> ModerationResult:
         raw = await provider.generate(
             prompt=f"Moderate this cricket fan chat message:\n\"\"\"{cleaned}\"\"\"",
             system_prompt=MODERATION_SYSTEM_PROMPT,
-            max_tokens=80,
+            max_tokens=200,
             temperature=0.0,
         )
         # Extract JSON block even if model wraps it in markdown fences

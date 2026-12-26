@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.0-flash"
     GROQ_API_KEY: str = ""
-    GROQ_MODEL: str = "llama-3.1-8b-instant"
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
     AI_TIMEOUT_SECONDS: float = 12.0
     AI_COMMENTARY_BATCH_SIZE: int = 4
     AI_COMMENTARY_FLUSH_SECONDS: float = 3.0

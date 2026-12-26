@@ -517,7 +517,7 @@ async def _call_provider_with_fallback(prompt: str) -> Optional[str]:
             text = await prov.generate(
                 prompt=prompt,
                 system_prompt=ASK_SYSTEM_PROMPT,
-                max_tokens=160,
+                max_tokens=400,
                 temperature=0.0,
             )
             if text and text.strip():

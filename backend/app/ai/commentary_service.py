@@ -139,14 +139,16 @@ class CommentaryService:
 
     async def _process_pending_db_balls(self, session_factory: async_sessionmaker, limit: int = 4) -> None:
         async with session_factory() as db:
+            # Prioritize newest pending balls so live viewers get commentary immediately
             result = await db.execute(
                 select(Ball.match_id, Ball.seq)
                 .where(Ball.commentary_status == "pending")
-                .order_by(Ball.seq.asc())
+                .order_by(Ball.seq.desc())
                 .limit(limit)
             )
             keys = [(row[0], row[1]) for row in result.all()]
         if keys:
+            keys.sort(key=lambda x: x[1])
             await self._process_batch(session_factory, keys)
 
     async def _process_batch(
@@ -246,7 +248,7 @@ class CommentaryService:
         raw = await provider.generate(
             prompt=prompt,
             system_prompt=COMMENTARY_SYSTEM_PROMPT,
-            max_tokens=max(160, len(balls) * 80),
+            max_tokens=max(512, len(balls) * 256),
             temperature=0.35,
         )
         match = re.search(r"\[.*\]", raw, re.DOTALL)
