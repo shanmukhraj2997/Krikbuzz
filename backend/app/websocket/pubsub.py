@@ -1,4 +1,4 @@
-"""Pub/Sub event bus supporting Redis Pub/Sub (confirmed subscription) and in-memory fallback."""
+"""Pub/Sub event bus supporting long-lived Redis Pub/Sub and explicit production-degraded handling."""
 
 import asyncio
 import json
@@ -6,7 +6,8 @@ import logging
 from collections import defaultdict
 from typing import Any, Dict, Set
 
-from app.core.redis_client import redis_manager
+from app.core.config import settings
+from app.core.redis_client import redis_manager, sanitize_redis_error
 
 logger = logging.getLogger(__name__)
 
@@ -31,9 +32,21 @@ class EventPubSub:
                 await redis_manager.client.publish(match_channel(match_id), payload)
                 return
             except Exception as exc:
-                logger.warning("Redis publish failed (%s); delivering locally.", exc)
+                safe_err = sanitize_redis_error(exc)
+                if settings.is_production:
+                    logger.error(
+                        "Redis publish failed in production (%s); cross-instance Pub/Sub degraded "
+                        "(delivering to local instance subscribers only).",
+                        safe_err,
+                    )
+                else:
+                    logger.warning("Redis publish failed (%s); delivering locally.", safe_err)
+        elif settings.is_production:
+            logger.error(
+                "Cross-instance Redis Pub/Sub unavailable in production; delivering locally only (degraded mode)."
+            )
 
-        # Fallback: direct local fan-out
+        # Local fan-out
         for q in list(self._local_subscribers.get(match_id, ())):
             self._safe_put(q, event)
 
@@ -74,7 +87,8 @@ class EventPubSub:
                 task.cancel()
 
     async def _listen_redis_channel(self, match_id: str, ready: asyncio.Event) -> None:
-        client = redis_manager.client
+        # Use the dedicated long-lived Pub/Sub client (socket_timeout=None)
+        client = redis_manager.pubsub_client or redis_manager.client
         if client is None:
             ready.set()
             return
@@ -97,7 +111,11 @@ class EventPubSub:
         except asyncio.CancelledError:
             pass
         except Exception as exc:
-            logger.warning("Redis listener for %s stopped: %s", channel, exc)
+            logger.warning(
+                "Redis listener for %s stopped: %s",
+                channel,
+                sanitize_redis_error(exc),
+            )
         finally:
             ready.set()
             try:

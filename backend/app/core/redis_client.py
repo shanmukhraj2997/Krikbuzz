@@ -1,6 +1,7 @@
-"""Redis client manager with atomic Lua rate limiting and clean single-process fallback."""
+"""Redis client manager with safe logging, long-lived Pub/Sub client, and production policy."""
 
 import logging
+import re
 import time
 from collections import defaultdict, deque
 from typing import Deque, Dict, Optional
@@ -37,12 +38,26 @@ return 1
 """
 
 
+def sanitize_redis_error(exc: Exception) -> str:
+    """Redact any credentials or URLs from exception strings before logging."""
+    msg = re.sub(r"rediss?://[^\s'\"]+", "redis://<redacted>", str(exc))
+    msg = re.sub(r"://[^@\s]+@", "://***:***@", msg)
+    return msg
+
+
 class RedisManager:
-    """Manages an optional async Redis connection plus an in-memory dev rate-limiter fallback."""
+    """
+    Manages two dedicated async Redis clients:
+      - `client`: short timeouts (2s) for fast commands, Lua rate-limiting, and PUBLISH.
+      - `pubsub_client`: no read timeout (`socket_timeout=None`) + keepalive for long-lived
+        WebSocket Pub/Sub subscriptions across quiet periods.
+    """
 
     def __init__(self) -> None:
         self._client: Optional[Redis] = None
+        self._pubsub_client: Optional[Redis] = None
         self._available: bool = False
+        self._degraded: bool = False
         self._rate_limit_sha: Optional[str] = None
         self._memory_windows: Dict[str, Deque[float]] = defaultdict(deque)
 
@@ -51,45 +66,92 @@ class RedisManager:
         return self._available and self._client is not None
 
     @property
+    def is_degraded(self) -> bool:
+        return self._degraded
+
+    @property
     def client(self) -> Optional[Redis]:
         return self._client if self._available else None
 
+    @property
+    def pubsub_client(self) -> Optional[Redis]:
+        return self._pubsub_client if self._available else None
+
     async def connect(self) -> None:
         if not settings.REDIS_URL:
-            logger.warning("REDIS_URL not configured; using in-memory pub/sub and rate-limiting fallback.")
+            if settings.is_production:
+                self._degraded = True
+                logger.error(
+                    "REDIS_URL is not configured in production; cross-instance Pub/Sub and "
+                    "distributed rate limiting are unavailable (degraded single-instance mode)."
+                )
+            else:
+                logger.warning(
+                    "REDIS_URL not configured; using in-memory pub/sub and rate-limiting fallback."
+                )
             self._available = False
             return
+
         try:
-            client = Redis.from_url(
+            cmd_client = Redis.from_url(
                 settings.REDIS_URL,
                 encoding="utf-8",
                 decode_responses=True,
                 socket_connect_timeout=2,
                 socket_timeout=2,
+                health_check_interval=30,
             )
-            await client.ping()
-            self._client = client
-            self._rate_limit_sha = await client.script_load(_SLIDING_WINDOW_LUA)
+            await cmd_client.ping()
+            sha = await cmd_client.script_load(_SLIDING_WINDOW_LUA)
+
+            # Separate client for Pub/Sub: no read timeout so quiet channels stay alive indefinitely
+            sub_client = Redis.from_url(
+                settings.REDIS_URL,
+                encoding="utf-8",
+                decode_responses=True,
+                socket_connect_timeout=5,
+                socket_timeout=None,
+                socket_keepalive=True,
+                health_check_interval=30,
+            )
+
+            self._client = cmd_client
+            self._pubsub_client = sub_client
+            self._rate_limit_sha = sha
             self._available = True
-            logger.info("Connected to Redis at %s", settings.REDIS_URL)
+            self._degraded = False
+            logger.info("Connected to Redis successfully.")
         except Exception as exc:
-            logger.warning(
-                "Redis unavailable (%s). Using in-memory fallback (single-process mode only).",
-                exc,
-            )
+            safe_err = sanitize_redis_error(exc)
             self._client = None
+            self._pubsub_client = None
             self._rate_limit_sha = None
             self._available = False
+            if settings.is_production:
+                self._degraded = True
+                logger.error(
+                    "Redis connection failed in production (%s); cross-instance Pub/Sub and "
+                    "distributed rate limiting are unavailable (degraded single-instance mode).",
+                    safe_err,
+                )
+            else:
+                logger.warning(
+                    "Redis unavailable (%s). Using in-memory fallback (single-process mode only).",
+                    safe_err,
+                )
 
     async def close(self) -> None:
-        if self._client is not None:
-            try:
-                await self._client.aclose()
-            except Exception:
-                pass
+        for c in (self._pubsub_client, self._client):
+            if c is not None:
+                try:
+                    await c.aclose()
+                except Exception:
+                    pass
         self._client = None
+        self._pubsub_client = None
         self._rate_limit_sha = None
         self._available = False
+        self._degraded = False
 
     async def check_rate_limit(self, key: str, limit: int, window_seconds: int) -> bool:
         """Atomic sliding-window rate limiter. Returns True if allowed, False if limit exceeded."""
@@ -107,7 +169,10 @@ class RedisManager:
                     )
                 return int(allowed) == 1
             except Exception as exc:
-                logger.warning("Redis rate-limit Lua eval failed (%s); falling back locally.", exc)
+                logger.warning(
+                    "Redis rate-limit Lua eval failed (%s); falling back locally.",
+                    sanitize_redis_error(exc),
+                )
 
         # Single-process in-memory sliding window (no awaits inside critical section)
         now_m = time.monotonic()

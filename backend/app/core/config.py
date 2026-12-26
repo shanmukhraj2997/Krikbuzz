@@ -1,5 +1,6 @@
 from functools import lru_cache
 from typing import List
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -68,9 +69,17 @@ class Settings(BaseSettings):
             url = "postgresql+asyncpg://" + url[len("postgres://"):]
         elif url.startswith("postgresql://"):
             url = "postgresql+asyncpg://" + url[len("postgresql://"):]
-        # asyncpg uses 'ssl=require' instead of libpq's 'sslmode=require'
-        if url.startswith("postgresql+asyncpg://") and "sslmode=" in url:
-            url = url.replace("sslmode=", "ssl=")
+        # asyncpg uses 'ssl=require' instead of libpq's 'sslmode=require' and rejects 'channel_binding'
+        if url.startswith("postgresql+asyncpg://") and "?" in url:
+            parts = urlsplit(url)
+            query_items = []
+            for k, v in parse_qsl(parts.query, keep_blank_values=True):
+                if k == "channel_binding":
+                    continue
+                if k == "sslmode":
+                    k = "ssl"
+                query_items.append((k, v))
+            url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query_items), parts.fragment))
         return url
 
     @property
@@ -98,6 +107,10 @@ class Settings(BaseSettings):
     @property
     def is_postgres(self) -> bool:
         return self.async_database_url.startswith("postgresql")
+
+    @property
+    def is_production(self) -> bool:
+        return self.APP_ENV.strip().lower() == "production"
 
 
 @lru_cache
